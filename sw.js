@@ -1,11 +1,11 @@
-const CACHE_NAME = 'maple-math-quest-v3';
+const CACHE_NAME = 'maple-math-quest-v4';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css',
+  './styles.css?v=4',
   './manifest.webmanifest',
   './icon.svg',
-  './src/app.js',
+  './src/app.js?v=4',
   './src/canvas-game.js',
   './src/curriculum.js',
   './src/game-engine.js',
@@ -16,7 +16,15 @@ const ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting())
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.all(
+        ASSETS.map((url) =>
+          fetch(new Request(url, { cache: 'reload' }))
+            .then((res) => (res.ok ? cache.put(url, res) : null))
+            .catch(() => null)
+        )
+      )
+    ).then(() => self.skipWaiting())
   );
 });
 
@@ -28,8 +36,19 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// Network-first when online so GitHub Pages updates appear right away,
+// with automatic offline cache fallback when there is no Wi-Fi.
 self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
   event.respondWith(
-    caches.match(event.request).then((cached) => cached || fetch(event.request))
+    fetch(event.request)
+      .then((res) => {
+        if (res && res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        }
+        return res;
+      })
+      .catch(() => caches.match(event.request))
   );
 });
