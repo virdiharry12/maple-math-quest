@@ -1,4 +1,4 @@
-const CACHE_NAME = 'maple-math-quest-v2';
+const CACHE_NAME = 'maple-math-quest-v3';
 const ASSETS = [
   './',
   './index.html',
@@ -6,6 +6,7 @@ const ASSETS = [
   './manifest.webmanifest',
   './icon.svg',
   './src/app.js',
+  './src/canvas-game.js',
   './src/curriculum.js',
   './src/game-engine.js',
   './src/confetti.js',

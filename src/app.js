@@ -10,14 +10,13 @@ import {
   HEROES,
   SHOP_ITEMS,
   getHeroById,
-  getRankForXp,
-  generateArcadeQuestion
+  getRankForXp
 } from './game-engine.js';
+import { mountCanvasGame } from './canvas-game.js';
 import { renderVisual } from './visuals.js';
 import {
   playCorrect,
   playCoin,
-  playStreak,
   playWrong,
   playShopBuy,
   playUnlockFanfare,
@@ -27,30 +26,51 @@ import {
 import { launchConfetti } from './confetti.js';
 
 const STORAGE_KEY = 'maple-math-quest-progress-v2';
-const ARCADE_GOAL = 6; // Reach 6 trail checkpoints to win the arcade dash!
+
+const BOSSES = [
+  { name: 'Timber Grizzly', emoji: '🐻' },
+  { name: 'Frost Yeti', emoji: '❄️' },
+  { name: 'Captain Moose', emoji: '🫎' },
+  { name: 'Riddle Owl', emoji: '🦉' },
+  { name: 'Glacier Wolf', emoji: '🐺' },
+  { name: 'Loonie Dragon', emoji: '🐉' }
+];
+
+let unmountActiveCanvas = null;
 
 const state = {
   gradeId: 'grade3',
-  screen: 'map', // 'map' | 'learn' | 'arcade' | 'arcade-end' | 'quiz' | 'result'
+  screen: 'map', // 'map' | 'learn' | 'play-canvas' | 'arcade-end' | 'quiz' | 'result'
   levelId: null,
+  gameMode: 'runner', // 'runner' | 'catcher'
   lessonStep: 0,
   practiceAnswered: false,
   practiceSelected: null,
   showHint: false,
 
-  // Arcade Dash game state
-  arcade: null,
+  // Live canvas end summary
+  arcadeResult: null,
 
-  // Boss Knowledge Check state
+  // RPG Boss Knowledge Check state
   quizQuestions: [],
   quizIndex: 0,
   quizAnswers: [],
+  bossHp: 5,
+  heroHp: 5,
+  bossAnim: null, // null | 'hit-boss' | 'hit-hero'
+  bossLocked: false,
   lastResult: null,
 
-  // Modals
   modal: null, // null | 'parent' | 'shop' | 'hero'
   progress: loadProgress()
 };
+
+function cleanupCanvas() {
+  if (unmountActiveCanvas) {
+    unmountActiveCanvas();
+    unmountActiveCanvas = null;
+  }
+}
 
 function loadProgress() {
   try {
@@ -72,7 +92,7 @@ function loadProgress() {
   }
   return {
     xp: 0,
-    coins: 20, // Welcome bonus coins!
+    coins: 20,
     heroId: 'beaver',
     ownedItems: [],
     equippedItem: null,
@@ -116,6 +136,7 @@ function totalStarsForGrade(gradeId) {
 }
 
 function openLearnLevel(levelId) {
+  cleanupCanvas();
   state.levelId = levelId;
   state.screen = 'learn';
   state.lessonStep = 0;
@@ -125,102 +146,33 @@ function openLearnLevel(levelId) {
   render();
 }
 
-function startArcade(levelId) {
+function startCanvasGame(levelId, mode = 'runner') {
+  cleanupCanvas();
   state.levelId = levelId;
-  state.screen = 'arcade';
-  state.arcade = {
-    step: 0,
-    hearts: 3,
-    score: 0,
-    streak: 0,
-    bestStreak: 0,
-    coinsEarned: 0,
-    question: generateArcadeQuestion(levelId),
-    answered: false,
-    selected: null,
-    lastCorrect: null,
-    bannerText: 'Answer right to move along the Canadian trail!'
-  };
-  render();
-}
-
-function handleArcadeAnswer(idx) {
-  const arc = state.arcade;
-  if (!arc || arc.answered) return;
-  const q = arc.question;
-  const isCorrect = idx === q.answerIndex;
-
-  arc.answered = true;
-  arc.selected = idx;
-  arc.lastCorrect = isCorrect;
-
-  if (isCorrect) {
-    arc.streak += 1;
-    arc.bestStreak = Math.max(arc.bestStreak, arc.streak);
-    const mult = arc.streak >= 4 ? 3 : arc.streak >= 2 ? 2 : 1;
-    const pts = 100 * mult;
-    const coins = 5 * mult;
-    arc.score += pts;
-    arc.coinsEarned += coins;
-    arc.step += 1;
-    arc.bannerText = arc.streak >= 2 ? `🔥 ${arc.streak}x STREAK! +${pts} pts & +${coins} Loonie Coins!` : `✨ Awesome! +${pts} pts & +${coins} Loonie Coins!`;
-    if (arc.streak >= 2) playStreak(arc.streak);
-    else playCoin();
-  } else {
-    arc.streak = 0;
-    arc.hearts -= 1;
-    arc.bannerText = `Oops! Lost a heart — read the quick tip and keep going!`;
-    playWrong();
-  }
-  render();
-}
-
-function advanceArcade() {
-  const arc = state.arcade;
-  if (!arc) return;
-
-  if (arc.step >= ARCADE_GOAL || arc.hearts <= 0) {
-    const won = arc.step >= ARCADE_GOAL;
-    const bonusCoins = won ? 25 : 5;
-    const xpGain = Math.round(arc.score / 10) + (won ? 30 : 10);
-    arc.coinsEarned += bonusCoins;
-    arc.won = won;
-    arc.xpGain = xpGain;
-
-    state.progress.coins += arc.coinsEarned;
-    state.progress.xp += xpGain;
-    const prevBest = state.progress.arcadeBest[state.levelId] || 0;
-    state.progress.arcadeBest[state.levelId] = Math.max(prevBest, arc.score);
-    saveProgress();
-
-    state.screen = 'arcade-end';
-    if (won) {
-      playUnlockFanfare();
-      launchConfetti(85);
-    }
-    render();
-    return;
-  }
-
-  arc.question = generateArcadeQuestion(state.levelId);
-  arc.answered = false;
-  arc.selected = null;
-  arc.lastCorrect = null;
-  arc.bannerText = 'Keep dashing to the finish cabin!';
+  state.gameMode = mode;
+  state.screen = 'play-canvas';
   render();
 }
 
 function startKnowledgeCheck(levelId) {
+  cleanupCanvas();
   const level = getLevelById(state.gradeId, levelId);
   state.levelId = levelId;
   state.screen = 'quiz';
   state.quizQuestions = shuffle(level.quiz);
   state.quizIndex = 0;
   state.quizAnswers = [];
+  state.bossHp = level.quiz.length;
+  state.heroHp = level.quiz.length;
+  state.bossAnim = null;
+  state.bossLocked = false;
   render();
 }
 
 function submitQuizAnswer(optionIdx) {
+  if (state.bossLocked) return;
+  state.bossLocked = true;
+
   const q = state.quizQuestions[state.quizIndex];
   const isCorrect = optionIdx === q.answerIndex;
   state.quizAnswers.push({
@@ -228,18 +180,28 @@ function submitQuizAnswer(optionIdx) {
     selectedIndex: optionIdx,
     isCorrect
   });
+
   if (isCorrect) {
+    state.bossHp = Math.max(0, state.bossHp - 1);
+    state.bossAnim = 'hit-boss';
     playCorrect();
   } else {
+    state.heroHp = Math.max(0, state.heroHp - 1);
+    state.bossAnim = 'hit-hero';
     playWrong();
   }
+  render();
 
-  if (state.quizIndex + 1 < state.quizQuestions.length) {
-    state.quizIndex += 1;
-    render();
-  } else {
-    finishKnowledgeCheck();
-  }
+  setTimeout(() => {
+    state.bossAnim = null;
+    state.bossLocked = false;
+    if (state.quizIndex + 1 < state.quizQuestions.length) {
+      state.quizIndex += 1;
+      render();
+    } else {
+      finishKnowledgeCheck();
+    }
+  }, 620);
 }
 
 function finishKnowledgeCheck() {
@@ -249,7 +211,7 @@ function finishKnowledgeCheck() {
   const prev = state.progress.levels[state.levelId] || { passed: false, bestScore: 0, stars: 0, attempts: 0 };
 
   const newlyUnlocked = evaluation.passed && !prev.passed;
-  const coinsEarned = score * 6 + (evaluation.passed ? 30 : 0);
+  const coinsEarned = score * 6 + (evaluation.passed ? 35 : 0);
 
   state.progress.xp += evaluation.xpEarned;
   state.progress.coins += coinsEarned;
@@ -270,7 +232,7 @@ function finishKnowledgeCheck() {
   state.screen = 'result';
   if (evaluation.passed) {
     playUnlockFanfare();
-    launchConfetti(110);
+    launchConfetti(120);
   }
   render();
 }
@@ -287,7 +249,7 @@ function renderTopBar() {
         <span class="brand-leaf">🍁</span>
         <div>
           <div class="brand-title">Maple Math Quest</div>
-          <div class="brand-sub">Canadian Grade 3 & 4 Adventure</div>
+          <div class="brand-sub">Canadian Grade 3 & 4 Game</div>
         </div>
       </div>
 
@@ -322,7 +284,6 @@ function renderMapScreen() {
   const equipped = SHOP_ITEMS.find((i) => i.id === state.progress.equippedItem);
   const completedCount = grade.levels.filter((l) => state.progress.levels[l.id]?.passed).length;
 
-  // Find the next active unmastered level to highlight
   const nextActiveIdx = grade.levels.findIndex(
     (l, idx) => isLevelUnlocked(state.gradeId, idx, state.progress.levels) && !state.progress.levels[l.id]?.passed
   );
@@ -335,8 +296,8 @@ function renderMapScreen() {
       </div>
       <div class="hero-text">
         <div class="hero-badge">${rank.icon} ${rank.title} • ${state.progress.xp} XP • ${grade.title} Canadian Math</div>
-        <h1>Hi! Ready to Play with ${escapeHtml(hero.name)}?</h1>
-        <p>Play the <strong>Arcade Dash</strong> to collect Loonie Coins, learn cool tricks, and beat each <strong>Boss Check (80%+)</strong> to unlock the next world!</p>
+        <h1>Play Live Math Games with ${escapeHtml(hero.name)}!</h1>
+        <p>Dash through portals in <strong>River Runner</strong>, pop crates in <strong>Sky Catcher</strong>, then battle each World's <strong>Boss (80%+)</strong> to unlock the next world!</p>
         <div class="hero-quick-btns">
           <button class="btn btn-light" data-action="open-shop">🛍️ Loonie Camp Shop (${state.progress.coins} 🪙)</button>
           <button class="btn btn-light-outline" data-action="open-hero">🐾 Switch Hero</button>
@@ -369,27 +330,26 @@ function renderMapScreen() {
               </div>
               <div class="level-icon-row">
                 <div class="level-icon">${unlocked ? lvl.icon : '🔒'}</div>
-                ${bestArcade > 0 ? `<div class="hi-score-chip">🎮 High: ${bestArcade}</div>` : ''}
+                ${bestArcade > 0 ? `<div class="hi-score-chip">🎮 Best: ${bestArcade}</div>` : ''}
               </div>
               <h2 class="level-title">${escapeHtml(lvl.title)}</h2>
               <p class="level-outcome">${escapeHtml(lvl.outcome)}</p>
 
               <div class="level-stars" aria-label="${stars} out of 3 stars">
                 ${[1, 2, 3].map((s) => `<span class="star ${s <= stars ? 'earned' : ''}">★</span>`).join('')}
-                ${rec ? `<span class="best-score">Boss Best: ${rec.bestScore}%</span>` : ''}
+                ${rec ? `<span class="best-score">Boss: ${rec.bestScore}%</span>` : ''}
               </div>
 
               <div class="level-actions">
                 ${
                   unlocked
                     ? `
-                      <button class="btn btn-arcade" data-action="start-arcade" data-level="${lvl.id}">🎮 Play Arcade</button>
+                      <button class="btn btn-arcade" data-action="start-runner" data-level="${lvl.id}">🏃 River Runner</button>
+                      <button class="btn btn-catcher" data-action="start-catcher" data-level="${lvl.id}">🪂 Sky Catcher</button>
                       <button class="btn btn-secondary" data-action="open-learn" data-level="${lvl.id}">📖 Learn</button>
-                      <button class="btn btn-primary" data-action="start-quiz" data-level="${lvl.id}">
-                        ${passed ? '🔁 Boss Check' : '🏆 Boss Check'}
-                      </button>
+                      <button class="btn btn-primary" data-action="start-quiz" data-level="${lvl.id}">⚔️ Boss Battle</button>
                     `
-                    : `<div class="lock-msg">🔒 Beat World ${idx} Boss Check (80%+) to unlock!</div>`
+                    : `<div class="lock-msg">🔒 Defeat World ${idx} Boss (80%+) to unlock!</div>`
                 }
               </div>
             </article>
@@ -400,116 +360,108 @@ function renderMapScreen() {
   `;
 }
 
-function renderArcadeScreen() {
+function renderCanvasScreen() {
   const level = getLevelById(state.gradeId, state.levelId);
-  const hero = getHeroById(state.progress.heroId);
-  const arc = state.arcade;
-  const q = arc.question;
-  const trackNodes = ['🌲', '🌉', '⛺', '🛶', '🔥', '🏔️', '🏆'];
+  const modeName = state.gameMode === 'runner' ? '🏃 Maple River Runner' : '🪂 Sky Math Catcher';
+  const otherMode = state.gameMode === 'runner' ? 'catcher' : 'runner';
+  const otherLabel = state.gameMode === 'runner' ? 'Switch to 🪂 Sky Catcher' : 'Switch to 🏃 River Runner';
 
   return `
     <div class="sub-header">
       <button class="btn btn-ghost" data-action="go-map">← Map</button>
-      <div class="sub-title">🎮 Maple Dash • World ${level.number}: ${escapeHtml(level.title)}</div>
-      <div class="arcade-hud">
-        <span class="hud-hearts" aria-label="${arc.hearts} hearts left">${'❤️'.repeat(Math.max(0, arc.hearts))}${'🤍'.repeat(Math.max(0, 3 - arc.hearts))}</span>
-        <span class="hud-score">Score: ${arc.score}</span>
-        ${arc.streak >= 2 ? `<span class="hud-streak pop-in">🔥 ${arc.streak}x</span>` : ''}
-        <span class="hud-coins">🪙 +${arc.coinsEarned}</span>
+      <div class="sub-title">${modeName} • World ${level.number}</div>
+      <div class="arcade-hud" id="live-hud">
+        <span class="hud-hearts" id="hud-hearts">❤️❤️❤️</span>
+        <span class="hud-score" id="hud-score">Score: 0</span>
+        <span class="hud-coins" id="hud-coins">🪙 +0</span>
+        <span class="hud-score" id="hud-goal">0/7</span>
       </div>
     </div>
 
-    <div class="trail-board">
-      <div class="trail-nodes">
-        ${trackNodes
-          .map((icon, i) => {
-            const isHeroHere = i === Math.min(arc.step, ARCADE_GOAL);
-            const isPassed = i < arc.step;
-            return `
-              <div class="trail-node ${isPassed ? 'passed' : ''} ${isHeroHere ? 'current' : ''}">
-                <div class="node-icon">${isHeroHere ? hero.emoji : icon}</div>
-                <div class="node-dot"></div>
-              </div>
-            `;
-          })
-          .join('')}
-      </div>
-      <div class="trail-status">${escapeHtml(arc.bannerText)}</div>
+    <div class="canvas-stage-wrap">
+      <div id="canvas-mount" class="canvas-mount"></div>
     </div>
 
-    <div class="activity-card arcade-card ${arc.answered && !arc.lastCorrect ? 'shake-anim' : ''}">
-      <div class="pill-tag arcade-tag">Checkpoint ${Math.min(arc.step + 1, ARCADE_GOAL)} of ${ARCADE_GOAL}</div>
-      <h2 class="question-prompt">${escapeHtml(q.prompt)}</h2>
-      ${renderVisual(q.visual)}
-
-      <div class="options-grid">
-        ${q.options
-          .map((opt, idx) => {
-            let cls = 'option-btn';
-            if (arc.answered) {
-              if (idx === q.answerIndex) cls += ' correct';
-              else if (idx === arc.selected) cls += ' wrong';
-            }
-            return `
-              <button class="${cls}" data-action="arcade-answer" data-index="${idx}" ${arc.answered ? 'disabled' : ''}>
-                <span class="opt-letter">${String.fromCharCode(65 + idx)}</span>
-                <span>${escapeHtml(opt)}</span>
-              </button>
-            `;
-          })
-          .join('')}
-      </div>
-
-      ${
-        arc.answered
-          ? `
-            <div class="feedback-box ${arc.lastCorrect ? 'fb-correct' : 'fb-wrong'} pop-in">
-              <strong>${arc.lastCorrect ? `${hero.emoji} ${hero.cheer}` : `${hero.emoji} Good try!`}</strong>
-              <p>${escapeHtml(q.explanation)}</p>
-            </div>
-            <div class="nav-row center-row">
-              <button class="btn btn-arcade btn-lg" data-action="arcade-next">
-                ${arc.step >= ARCADE_GOAL ? '🏆 Claim Finish Trophy!' : arc.hearts <= 0 ? 'See Arcade Results →' : 'Dash Forward →'}
-              </button>
-            </div>
-          `
-          : ''
-      }
+    <div class="canvas-footer-bar">
+      <span class="controls-tip">
+        ${
+          state.gameMode === 'runner'
+            ? '👆 Tap any lane (or press 1–4 / ↑↓) to move your hero into the right portal! Grab spinning $1 coins!'
+            : '👆 Tap the right falling parachute crate directly (or slide your hero) before it hits the snow!'
+        }
+      </span>
+      <button class="btn btn-ghost" data-action="switch-game-mode" data-mode="${otherMode}">${otherLabel}</button>
     </div>
   `;
+}
+
+function mountLiveCanvasIfActive() {
+  if (state.screen !== 'play-canvas') return;
+  const mount = document.getElementById('canvas-mount');
+  if (!mount) return;
+  const level = getLevelById(state.gradeId, state.levelId);
+
+  unmountActiveCanvas = mountCanvasGame({
+    container: mount,
+    mode: state.gameMode,
+    levelId: level.id,
+    levelTitle: `World ${level.number}: ${level.title}`,
+    heroId: state.progress.heroId,
+    onHudUpdate(hud) {
+      const hEl = document.getElementById('hud-hearts');
+      const sEl = document.getElementById('hud-score');
+      const cEl = document.getElementById('hud-coins');
+      const gEl = document.getElementById('hud-goal');
+      if (hEl) hEl.textContent = '❤️'.repeat(Math.max(0, hud.hearts)) + '🤍'.repeat(Math.max(0, 3 - hud.hearts));
+      if (sEl) sEl.textContent = hud.streak >= 2 ? `Score: ${hud.score} 🔥${hud.streak}x` : `Score: ${hud.score}`;
+      if (cEl) cEl.textContent = `🪙 +${hud.coins}`;
+      if (gEl) gEl.textContent = `${hud.cleared}/${hud.goal}`;
+    },
+    onFinish(result) {
+      unmountActiveCanvas = null;
+      state.progress.coins += result.coinsEarned;
+      state.progress.xp += result.xpGain;
+      const prevBest = state.progress.arcadeBest[level.id] || 0;
+      state.progress.arcadeBest[level.id] = Math.max(prevBest, result.score);
+      saveProgress();
+      state.arcadeResult = result;
+      state.screen = 'arcade-end';
+      render();
+    }
+  });
 }
 
 function renderArcadeEndScreen() {
   const level = getLevelById(state.gradeId, state.levelId);
   const hero = getHeroById(state.progress.heroId);
-  const arc = state.arcade;
+  const res = state.arcadeResult;
 
   return `
     <div class="activity-card result-card pop-in">
-      <div class="result-emoji">${arc.won ? '🎉' : '💪'}</div>
-      <h2>${arc.won ? `${hero.name} Reached the Cabin!` : 'Out of Hearts — Great Practice!'}</h2>
+      <div class="result-emoji">${res.won ? '🏆' : '💪'}</div>
+      <h2>${res.won ? `${hero.name} Won the Game!` : 'Awesome Run — Play Again!'}</h2>
       <p class="result-summary">
-        World ${level.number}: ${escapeHtml(level.title)} • Final Score: <strong>${arc.score}</strong> • Best Streak: <strong>${arc.bestStreak}🔥</strong>
+        World ${level.number}: ${escapeHtml(level.title)} • Score: <strong>${res.score}</strong> • Gates Cleared: <strong>${res.cleared}/${res.goal}</strong> • Best Streak: <strong>${res.bestStreak}🔥</strong>
       </p>
 
       <div class="result-rewards">
-        <div class="reward-pill">🪙 +${arc.coinsEarned} Loonie Coins</div>
-        <div class="reward-pill">🍁 +${arc.xpGain} XP</div>
+        <div class="reward-pill">🪙 +${res.coinsEarned} Loonie Coins</div>
+        <div class="reward-pill">🍁 +${res.xpGain} XP</div>
       </div>
 
       <div class="unlock-banner">
         ${
-          arc.won
-            ? 'Ready to unlock the next world? Take the <strong>Boss Knowledge Check</strong> now!'
-            : 'Play another quick round or review the lesson, then crush the Boss Knowledge Check!'
+          res.won
+            ? 'You are warmed up and ready! Challenge the <strong>World Boss Battle</strong> to unlock the next world!'
+            : 'Try another quick round to beat your high score, or challenge the World Boss!'
         }
       </div>
 
       <div class="nav-row center-row">
         <button class="btn btn-ghost" data-action="go-map">🗺️ Map</button>
-        <button class="btn btn-arcade" data-action="start-arcade" data-level="${level.id}">🎮 Play Again</button>
-        <button class="btn btn-secondary" data-action="open-shop">🛍️ Spend Coins</button>
-        <button class="btn btn-success btn-lg" data-action="start-quiz" data-level="${level.id}">🏆 Boss Knowledge Check</button>
+        <button class="btn btn-arcade" data-action="start-runner" data-level="${level.id}">🏃 River Runner</button>
+        <button class="btn btn-catcher" data-action="start-catcher" data-level="${level.id}">🪂 Sky Catcher</button>
+        <button class="btn btn-success btn-lg" data-action="start-quiz" data-level="${level.id}">⚔️ Boss Battle</button>
       </div>
     </div>
   `;
@@ -587,8 +539,8 @@ function renderLearnScreen() {
                   state.lessonStep + 1 < totalSteps
                     ? `<button class="btn btn-primary btn-lg" data-action="learn-next">Next Question →</button>`
                     : `<div class="nav-group">
-                        <button class="btn btn-arcade btn-lg" data-action="start-arcade" data-level="${level.id}">🎮 Play Arcade!</button>
-                        <button class="btn btn-success btn-lg" data-action="start-quiz" data-level="${level.id}">🏆 Boss Check</button>
+                        <button class="btn btn-arcade btn-lg" data-action="start-runner" data-level="${level.id}">🏃 Play River Runner</button>
+                        <button class="btn btn-success btn-lg" data-action="start-quiz" data-level="${level.id}">⚔️ Boss Battle</button>
                       </div>`
                 }
               </div>
@@ -602,7 +554,7 @@ function renderLearnScreen() {
     <div class="sub-header">
       <button class="btn btn-ghost" data-action="go-map">← Quest Map</button>
       <div class="sub-title">${level.icon} World ${level.number}: ${escapeHtml(level.title)}</div>
-      <button class="btn btn-arcade" data-action="start-arcade" data-level="${level.id}">🎮 Play Arcade</button>
+      <button class="btn btn-arcade" data-action="start-runner" data-level="${level.id}">🏃 Play Game</button>
     </div>
     <div class="step-progress-wrap">
       <div class="progress-bar-bg"><div class="progress-bar-fill" style="width:${stepPct}%"></div></div>
@@ -614,19 +566,36 @@ function renderLearnScreen() {
 
 function renderQuizScreen() {
   const level = getLevelById(state.gradeId, state.levelId);
+  const hero = getHeroById(state.progress.heroId);
+  const boss = BOSSES[(level.number - 1) % BOSSES.length];
   const q = state.quizQuestions[state.quizIndex];
-  const pct = Math.round(((state.quizIndex + 1) / state.quizQuestions.length) * 100);
 
   return `
     <div class="sub-header">
-      <button class="btn btn-ghost" data-action="go-map">✕ Exit Boss</button>
-      <div class="sub-title">🏆 Boss Knowledge Check • World ${level.number}</div>
-      <div class="pill-tag quiz-tag">Score ${Math.round(PASS_THRESHOLD * 100)}%+ to Unlock Next World</div>
+      <button class="btn btn-ghost" data-action="go-map">✕ Retreat</button>
+      <div class="sub-title">⚔️ Boss Knowledge Check • World ${level.number}</div>
+      <div class="pill-tag quiz-tag">Land 4/5 Hits (80%+) to Unlock Next World!</div>
     </div>
-    <div class="step-progress-wrap">
-      <div class="progress-bar-bg"><div class="progress-bar-fill quiz-fill" style="width:${pct}%"></div></div>
-      <span>Boss Question ${state.quizIndex + 1} of ${state.quizQuestions.length}</span>
+
+    <div class="boss-arena">
+      <div class="fighter-card ${state.bossAnim === 'hit-hero' ? 'shake-anim hit-flash' : ''}">
+        <div class="fighter-emoji">${hero.emoji}</div>
+        <div class="fighter-name">${escapeHtml(hero.name)}</div>
+        <div class="hp-bar">${'❤️'.repeat(state.heroHp)}${'🤍'.repeat(Math.max(0, 5 - state.heroHp))}</div>
+      </div>
+
+      <div class="arena-vs">
+        ${state.bossAnim === 'hit-boss' ? '<div class="spell-fx pop-in">✨🍁 ZAP! -1 HP</div>' : state.bossAnim === 'hit-hero' ? '<div class="spell-fx spell-bad pop-in">❄️ BRR!</div>' : '<div class="vs-badge">VS</div>'}
+        <div class="turn-label">Spell ${state.quizIndex + 1} / ${state.quizQuestions.length}</div>
+      </div>
+
+      <div class="fighter-card boss-card ${state.bossAnim === 'hit-boss' ? 'shake-anim hit-flash' : ''}">
+        <div class="fighter-emoji">${boss.emoji}</div>
+        <div class="fighter-name">${escapeHtml(boss.name)}</div>
+        <div class="hp-bar">${'💜'.repeat(state.bossHp)}${'🤍'.repeat(Math.max(0, 5 - state.bossHp))}</div>
+      </div>
     </div>
+
     <div class="activity-card">
       <h2 class="question-prompt">${escapeHtml(q.prompt)}</h2>
       ${renderVisual(q.visual)}
@@ -634,7 +603,7 @@ function renderQuizScreen() {
         ${q.options
           .map(
             (opt, idx) => `
-              <button class="option-btn" data-action="quiz-answer" data-index="${idx}">
+              <button class="option-btn" data-action="quiz-answer" data-index="${idx}" ${state.bossLocked ? 'disabled' : ''}>
                 <span class="opt-letter">${String.fromCharCode(65 + idx)}</span>
                 <span>${escapeHtml(opt)}</span>
               </button>
@@ -656,9 +625,9 @@ function renderResultScreen() {
   return `
     <div class="activity-card result-card pop-in ${res.passed ? 'result-pass' : 'result-retry'}">
       <div class="result-emoji">${res.passed ? '🏆' : '💪'}</div>
-      <h2>${res.passed ? 'Boss Defeated! World Mastered!' : 'So Close! Power Up and Try Again!'}</h2>
+      <h2>${res.passed ? 'Boss Defeated! World Conquered!' : 'Boss Escaped! Power Up & Rematch!'}</h2>
       <p class="result-summary">
-        You scored <strong>${res.score} out of ${res.total} (${res.percent}%)</strong> on World ${level.number}: ${escapeHtml(level.title)}.
+        You landed <strong>${res.score} out of ${res.total} spells (${res.percent}%)</strong> in World ${level.number}: ${escapeHtml(level.title)}.
       </p>
 
       <div class="result-rewards">
@@ -674,18 +643,18 @@ function renderResultScreen() {
           ? `<div class="unlock-banner">🔓 <strong>New World Unlocked:</strong> World ${nextLevel.number} — ${escapeHtml(nextLevel.title)}!</div>`
           : res.passed && !nextLevel
           ? `<div class="unlock-banner">🎓 <strong>Legendary!</strong> You conquered every world in ${grade.title}!</div>`
-          : `<div class="retry-banner">Score at least <strong>${Math.round(PASS_THRESHOLD * 100)}%</strong> (4/5) to unlock the next world. Play Arcade Dash to warm up, then try again!</div>`
+          : `<div class="retry-banner">Land at least <strong>${Math.round(PASS_THRESHOLD * 100)}%</strong> (4/5 spells) to unlock the next world. Play River Runner to warm up, then rematch!</div>`
       }
 
       <div class="nav-row center-row">
         <button class="btn btn-ghost" data-action="go-map">🗺️ Quest Map</button>
-        ${!res.passed ? `<button class="btn btn-arcade" data-action="start-arcade" data-level="${level.id}">🎮 Warm Up in Arcade</button>` : ''}
-        <button class="btn btn-secondary" data-action="start-quiz" data-level="${level.id}">🔁 Retake Boss</button>
-        ${res.passed && nextLevel ? `<button class="btn btn-success btn-lg" data-action="start-arcade" data-level="${nextLevel.id}">Play World ${nextLevel.number} →</button>` : ''}
+        ${!res.passed ? `<button class="btn btn-arcade" data-action="start-runner" data-level="${level.id}">🏃 Practice in River Runner</button>` : ''}
+        <button class="btn btn-secondary" data-action="start-quiz" data-level="${level.id}">⚔️ Rematch Boss</button>
+        ${res.passed && nextLevel ? `<button class="btn btn-success btn-lg" data-action="start-runner" data-level="${nextLevel.id}">Play World ${nextLevel.number} →</button>` : ''}
       </div>
 
       <div class="review-list">
-        <h3>Answer Review</h3>
+        <h3>Battle Spell Review</h3>
         ${res.answers
           .map(
             (a, i) => `
@@ -718,7 +687,7 @@ function renderModal() {
             <h2>🐾 Choose Your Canadian Math Hero</h2>
             <button class="icon-btn" data-action="close-modal">✕</button>
           </div>
-          <p class="modal-sub">Pick an animal friend to dash along the trail and cheer you on!</p>
+          <p class="modal-sub">Pick an animal friend to run, catch crates, and battle bosses!</p>
           <div class="shop-grid">
             ${HEROES.map((h) => {
               const selected = state.progress.heroId === h.id;
@@ -745,7 +714,7 @@ function renderModal() {
             <h2>🛍️ Loonie Camp Shop</h2>
             <button class="icon-btn" data-action="close-modal">✕</button>
           </div>
-          <p class="modal-sub">You have <strong>🪙 ${state.progress.coins} Loonie Coins</strong>. Earn more by solving math in Arcade Dash & Boss Checks!</p>
+          <p class="modal-sub">You have <strong>🪙 ${state.progress.coins} Loonie Coins</strong>. Earn more in River Runner, Sky Catcher & Boss Battles!</p>
           <div class="shop-grid">
             ${SHOP_ITEMS.map((item) => {
               const owned = state.progress.ownedItems.includes(item.id);
@@ -815,10 +784,12 @@ function render() {
   const root = document.getElementById('app');
   if (!root) return;
 
+  cleanupCanvas();
+
   let mainHtml = '';
   if (state.screen === 'map') mainHtml = renderMapScreen();
   else if (state.screen === 'learn') mainHtml = renderLearnScreen();
-  else if (state.screen === 'arcade') mainHtml = renderArcadeScreen();
+  else if (state.screen === 'play-canvas') mainHtml = renderCanvasScreen();
   else if (state.screen === 'arcade-end') mainHtml = renderArcadeEndScreen();
   else if (state.screen === 'quiz') mainHtml = renderQuizScreen();
   else if (state.screen === 'result') mainHtml = renderResultScreen();
@@ -830,6 +801,10 @@ function render() {
       ${renderModal()}
     </div>
   `;
+
+  if (state.screen === 'play-canvas') {
+    mountLiveCanvasIfActive();
+  }
 }
 
 document.addEventListener('click', (e) => {
@@ -892,7 +867,7 @@ document.addEventListener('click', (e) => {
         state.progress.ownedItems.push(id);
         state.progress.equippedItem = id;
         playShopBuy();
-        launchConfetti(50);
+        launchConfetti(55);
         saveProgress();
         render();
       }
@@ -918,14 +893,14 @@ document.addEventListener('click', (e) => {
     case 'open-learn':
       openLearnLevel(target.dataset.level);
       break;
-    case 'start-arcade':
-      startArcade(target.dataset.level);
+    case 'start-runner':
+      startCanvasGame(target.dataset.level, 'runner');
       break;
-    case 'arcade-answer':
-      handleArcadeAnswer(Number(target.dataset.index));
+    case 'start-catcher':
+      startCanvasGame(target.dataset.level, 'catcher');
       break;
-    case 'arcade-next':
-      advanceArcade();
+    case 'switch-game-mode':
+      startCanvasGame(state.levelId, target.dataset.mode);
       break;
     case 'start-quiz':
       startKnowledgeCheck(target.dataset.level);
