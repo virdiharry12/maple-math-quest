@@ -1,0 +1,10 @@
+{
+  "name": "maple-math-quest-pwa",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "iPad-first Progressive Web App for Canadian Grade 3 and 4 Mathematics",
+  "scripts": {
+    "start": "node server.mjs"
+  }
+}

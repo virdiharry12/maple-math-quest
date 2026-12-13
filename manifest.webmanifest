@@ -1,0 +1,18 @@
+{
+  "name": "Maple Math Quest — Canadian Grade 3 & 4 Math",
+  "short_name": "Maple Math",
+  "description": "Interactive iPad math learning app aligned to the Canadian (Ontario 2020) Grade 3 and Grade 4 Mathematics Curriculum with gated Knowledge Checks.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#F6F9FC",
+  "theme_color": "#D62828",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
